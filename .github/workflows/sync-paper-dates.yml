@@ -1,0 +1,46 @@
+# Keeps each paper's Start date (abstract goal) and Target date (submission) current on the
+# Papers and Publications project, so its Roadmap view draws one bar per paper.
+#
+# Needs one repository secret, PROJECT_TOKEN: a fine-grained personal access token with
+# resource owner National-Tutoring-Observatory and Organization permissions > Projects: Read and write.
+# The workflow's own token only reads this repo's issues; it cannot write org projects.
+name: Sync paper dates to project
+
+on:
+  schedule:
+    - cron: "17 10 * * *"          # every day, about 5:17am in New York
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only list what would change"
+        type: boolean
+        default: false
+  issues:                          # a card's venue or Due: line changed
+    types: [opened, edited, milestoned, demilestoned, labeled]
+  milestone:                       # a venue deadline moved
+    types: [created, edited]
+
+permissions:
+  issues: read
+
+concurrency:
+  group: sync-paper-dates
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: >-
+      github.event_name != 'issues' ||
+      contains(github.event.issue.labels.*.name, 'milestone-card')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set Start date and Target date on each paper
+        run: python3 .github/scripts/sync_paper_dates.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+          PROJECT_OWNER: National-Tutoring-Observatory
+          PROJECT_NUMBER: "36"
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
