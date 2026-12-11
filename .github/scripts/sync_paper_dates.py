@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Put each paper's dates on the Papers and Publications project, so its Roadmap view can draw them.
+"""Put each paper's dates, and its milestones' dates, on the Papers and Publications project.
 
 Every paper epic in this repo has four milestone cards (issues labeled `milestone-card`, each with a
-`<!-- nto-card:KEY:STEP -->` marker and a "Milestone card for #N" line). For each epic this script sets
-two date fields on the epic's item in the org project:
+`<!-- nto-card:KEY:STEP -->` marker and a "Milestone card for #N" line). A milestone's date is its venue
+milestone's due date minus 6 / 4 / 2 / 0 weeks (abstract, methods + results, draft to NTO, submit),
+unless the card's description has its own `Due: YYYY-MM-DD` line.
 
-    Start date   the paper's Abstract milestone
-    Target date  its Submit milestone (the venue deadline)
+The script sets two date fields in the org project, adding an issue to the project if it isn't there:
 
-A milestone's date is its venue milestone's due date minus 6 / 4 / 2 / 0 weeks (abstract, methods +
-results, draft to NTO, submit), unless the card's description has its own `Due: YYYY-MM-DD` line.
-Papers whose venue has no date yet are left alone. A value is only written when it differs.
+    the paper epic       Start date = its Abstract date,  Target date = its Submit date
+    each milestone card  Target date = its own date; Start date = the previous milestone's date
+                         (the Abstract card starts and ends on its own date)
+
+so a Roadmap view draws one bar per paper (the "Paper timeline" tab) and, grouped by parent issue, a
+chain of four milestones per paper (the "Paper milestones" tab). Cards and papers whose venue has no
+date yet are left alone. A value is only written when it differs. SYNC_CARDS=false skips the cards.
 
 Environment:
     GITHUB_TOKEN      reads this repo's issues and milestones (the workflow's own token)
@@ -67,11 +71,15 @@ def graphql(query, variables, token):
 
 # ---------------------------------------------------------------- what the dates should be
 
-def plan_dates(repo, token):
-    """{epic number: {"start", "target", "title", "node_id"}} for every epic whose venue has a date."""
+STEPS = ["abstract", "methods", "draft", "submit"]
+
+
+def plan_dates(repo, token, cards_too=True):
+    """{issue number: {"start", "target", "title", "node_id", "kind"}} for every paper epic (and, with
+    cards_too, every milestone card) whose dates are known."""
     venues = {m["title"]: (m.get("due_on") or "")[:10] for m in rest_all(f"repos/{repo}/milestones?state=all", token)}
     cards = [c for c in rest_all(f"repos/{repo}/issues?state=all&labels=milestone-card", token) if "pull_request" not in c]
-    dates = {}
+    by_epic = {}   # epic number -> {step: card info}
     for c in cards:
         body = c.get("body") or ""
         marker = re.search(r"<!-- nto-card:(\S+) -->", body)
@@ -79,7 +87,7 @@ def plan_dates(repo, token):
         if not marker or not epic:
             continue
         step = marker.group(1).rsplit(":", 1)[1]
-        if step not in ("abstract", "submit"):
+        if step not in OFFSET_DAYS:
             continue
         override = re.search(r"^Due:\s*(\d{4}-\d{2}-\d{2})\s*$", body, re.M)
         deadline = venues.get((c.get("milestone") or {}).get("title") or "", "")
@@ -88,16 +96,29 @@ def plan_dates(repo, token):
         elif deadline:
             day = (dt.date.fromisoformat(deadline) - dt.timedelta(days=OFFSET_DAYS[step])).isoformat()
         else:
-            continue
-        dates.setdefault(int(epic.group(1)), {})["start" if step == "abstract" else "target"] = day
+            day = ""
+        by_epic.setdefault(int(epic.group(1)), {})[step] = {
+            "number": c["number"], "title": c["title"], "node_id": c["node_id"], "date": day}
 
     epics = {i["number"]: i for i in rest_all(f"repos/{repo}/issues?state=all&labels=Paper", token) if "pull_request" not in i}
     plan = {}
-    for number, d in sorted(dates.items()):
-        if "start" not in d or "target" not in d:
+    for number, steps in sorted(by_epic.items()):
+        first, last = steps.get("abstract", {}).get("date"), steps.get("submit", {}).get("date")
+        if first and last:
+            issue = epics.get(number) or _request(f"{API}/repos/{repo}/issues/{number}", token)
+            plan[number] = {"start": first, "target": last, "title": issue["title"], "node_id": issue["node_id"], "kind": "paper"}
+        if not cards_too:
             continue
-        issue = epics.get(number) or _request(f"{API}/repos/{repo}/issues/{number}", token)
-        plan[number] = {**d, "title": issue["title"], "node_id": issue["node_id"]}
+        prev = ""
+        for step in STEPS:
+            card = steps.get(step)
+            if not card or not card["date"]:
+                prev = ""
+                continue
+            start = prev if prev and prev <= card["date"] else card["date"]
+            plan[card["number"]] = {"start": start, "target": card["date"], "title": card["title"],
+                                    "node_id": card["node_id"], "kind": "card"}
+            prev = card["date"]
     return plan
 
 
@@ -178,7 +199,9 @@ def sync(plan, repo, owner, number, token, names, dry_run, log=print):
             log(f"#{epic} {want['title']}: {names[key]} {have or '(empty)'} -> {want[key]}")
             if not dry_run:
                 graphql(M_SET, {"project": proj["id"], "item": item["id"], "field": field_ids[key], "date": want[key]}, token)
-    log(f"{len(plan)} papers with dates; {changed} value(s) {'to change' if dry_run else 'changed'}.")
+    papers = sum(1 for p in plan.values() if p.get("kind", "paper") == "paper")
+    log(f"{papers} papers and {len(plan) - papers} milestone cards with dates; "
+        f"{changed} value(s) {'to change' if dry_run else 'changed'}.")
     return changed
 
 
@@ -192,7 +215,8 @@ def main():
     project_token = os.environ.get("PROJECT_TOKEN")
     if not project_token:
         sys.exit("PROJECT_TOKEN is not set: add a repository secret named PROJECT_TOKEN (see the workflow file).")
-    plan = plan_dates(repo, os.environ.get("GITHUB_TOKEN") or project_token)
+    cards_too = os.environ.get("SYNC_CARDS", "true").lower() != "false"
+    plan = plan_dates(repo, os.environ.get("GITHUB_TOKEN") or project_token, cards_too)
     sync(plan, repo, owner, number, project_token, names, dry_run)
 
 

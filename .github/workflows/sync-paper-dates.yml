@@ -1,5 +1,6 @@
-# Keeps each paper's Start date (abstract goal) and Target date (submission) current on the
-# Papers and Publications project, so its Roadmap view draws one bar per paper.
+# Keeps Start date / Target date current on the Papers and Publications project: on each paper
+# (abstract goal to submission, the "Paper timeline" tab) and on each of its four milestone cards
+# (previous milestone to this one, the "Paper milestones" tab).
 #
 # Needs one repository secret, PROJECT_TOKEN: a fine-grained personal access token with
 # resource owner National-Tutoring-Observatory and Organization permissions > Projects: Read and write.
